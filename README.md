@@ -5,22 +5,46 @@ GitHub, then launches a Proton tool with both low-latency features enabled.
 It is intended for Linux Steam installations using a Proton build that
 recognizes `PROTON_DXVK_LOWLATENCY` and `PROTON_VKD3D_LOWLATENCY`.
 
-## Install from GitHub
+## Install directly from the public URL
 
 ```sh
-git clone https://github.com/Syntist/proton-low-latency.git
-cd proton-low-latency
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/Syntist/proton-low-latency-wrapper/main/install.sh | bash
 ```
 
-The installer places `proton_low_latency` in `~/.local/bin`. Add that
-directory to `PATH` if needed:
+This downloads the installer and wrapper directly from the public GitHub
+repository, so you do not need to clone or fetch the repository first. It
+places `proton_low_latency` in `~/.local/bin`. Add that directory to `PATH`
+if needed:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-To uninstall, run `./install.sh --uninstall` from the cloned directory.
+To uninstall, run the same public installer with `--uninstall`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Syntist/proton-low-latency-wrapper/main/install.sh | bash -s -- --uninstall
+```
+
+Set `PROTON_LOW_LATENCY_REPO` and `PROTON_LOW_LATENCY_BRANCH` to install from
+a different public GitHub repository or branch.
+
+## Contributing
+
+Contributions are welcome. Open an issue for bugs or proposed changes, or
+submit a pull request with a clear description of the change and how you
+verified it. Keep installer changes safe to rerun, preserve existing Proton
+payloads before replacing them, and never commit credentials or personal
+tokens.
+
+## Acknowledgements
+
+This wrapper installs and launches the low-latency components published by
+[netborg-afps/dxvk-low-latency](https://github.com/netborg-afps/dxvk-low-latency)
+and
+[netborg-afps/vkd3d-low-latency](https://github.com/netborg-afps/vkd3d-low-latency).
+Those projects retain their own licenses and attribution. See the upstream
+repositories for their source, documentation, and license terms.
 
 ## Requirements
 
@@ -28,18 +52,6 @@ Install `curl`, `jq`, `tar`, `zstd`, and `coreutils` (`sha256sum`). The wrapper
 needs write access to the Proton tool directory to replace its bundled
 payloads. Existing payload directories are moved to a timestamped backup under
 `~/.cache/proton-low-latency/backups/` before replacement.
-
-## Install
-
-If you already cloned the repository, run:
-
-```sh
-./install.sh
-```
-
-This installs the command as `~/.local/bin/proton_low_latency`. If that
-directory is not on your `PATH`, add it as shown by the installer. To remove
-the installed command, run `./install.sh --uninstall`.
 
 ## Steam launch options
 

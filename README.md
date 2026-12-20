@@ -1,9 +1,9 @@
 # Proton Low Latency Wrapper
 
-This wrapper refreshes the DXVK and VKD3D-Proton low-latency releases from
-GitHub, then launches a Proton tool with both low-latency features enabled.
-It is intended for Linux Steam installations using a Proton build that
-recognizes `PROTON_DXVK_LOWLATENCY` and `PROTON_VKD3D_LOWLATENCY`.
+A standalone updater for the low latency DXVK and VKD3D-Proton DLLs used
+by x86-64 Proton-CachyOS and Proton-Wineland. It updates only the alternate
+DLL directories supported by the selected Proton. Your installed Wineland
+build may support only DXVK low latency.
 
 ## Install directly from the public URL
 
@@ -19,6 +19,9 @@ if needed:
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+From a local checkout, run `./install.sh` to install the wrapper from that
+checkout.
 
 To uninstall, run the same public installer with `--uninstall`:
 
@@ -46,41 +49,51 @@ and
 Those projects retain their own licenses and attribution. See the upstream
 repositories for their source, documentation, and license terms.
 
-## Requirements
+## Update step by step
 
-Install `curl`, `jq`, `tar`, `zstd`, and `coreutils` (`sha256sum`). The wrapper
-needs write access to the Proton tool directory to replace its bundled
-payloads. Existing payload directories are moved to a timestamped backup under
-`~/.cache/proton-low-latency/backups/` before replacement.
+1. Install `curl`, `jq`, `tar`, `zstd`, `unzip`, `coreutils`, and
+   `util-linux` (`flock`). Close games using the Proton you plan to update.
+2. Run `proton_low_latency` in a terminal. Select your Proton installation or
+   enter its path if it is outside Steam's default compatibility tools folder.
+3. Choose **Update to stable** or **Update to nightly**. The tool saves the
+   previous payload before replacing it. Set `PROTON_LOW_LATENCY_VERBOSE=1`
+   to show full paths in the output. It updates
+   only `files/lib/wine/dxvk-low-latency` and
+   `files/lib/wine/vkd3d-low-latency`.
+4. Launch the game directly through Steam or Faugus. If you used the old
+   `proton_low_latency` launch prefix, remove that prefix. To select the
+   updated DXVK in Steam, use `PROTON_DXVK_LOWLATENCY=1 %command%`.
+   In Faugus, set `PROTON_DXVK_LOWLATENCY=1` in the game's environment.
+   For supported Direct3D 12 builds, use `PROTON_VKD3D_LOWLATENCY=1`.
 
-## Steam launch options
+## Restore step by step
 
-Set the game's compatibility tool to the desired Proton-CachyOS version. In
-the game's Steam launch options, use:
+1. Close games using the Proton you plan to restore and run `proton_low_latency`.
+2. Select the same Proton installation, then **Restore a backup**.
+3. Choose DXVK or VKD3D, then select a saved version. For a backup created by an
+   older updater, choose **Enter an existing backup path** and provide the
+   actual payload directory containing `x86_64-windows` and `i386-windows`.
+4. Confirm the restore. The tool also saves the version being replaced, so you
+   can switch back again. Restoring one component leaves the other as installed.
 
-```text
-LOW_LATENCY=nightly proton_low_latency %command%
+Backups are grouped by Proton installation under
+`${XDG_CACHE_HOME:-$HOME/.cache}/proton-low-latency/backups/`. If the original
+bundled files were replaced before a backup was made, a clean copy of that
+Proton build is needed to recover them. Proton manages DLLs in the game's Wine
+prefix separately from the installed payload.
+
+## Command line
+
+```sh
+proton_low_latency update "/path/to/Proton-CachyOS" nightly
+proton_low_latency update "/path/to/Proton-CachyOS" stable
+proton_low_latency restore "/path/to/Proton-CachyOS" dxvk
 ```
 
-The wrapper determines the Proton directory from Steam's command and passes
-the remaining arguments through. By default it uses the latest stable release.
-It checks the release asset digests and downloads only when a component has
-changed. `LOW_LATENCY=nightly` selects the newest GitHub prerelease that has a
-matching binary asset; `LOW_LATENCY=0` disables both replacement and Proton's
-low-latency switches. Use `--no-update` to skip update checks for one launch.
+The restore command defaults to the most recent backup for that component.
+Pass a backup payload directory as the last argument to select another version.
 
-## Manual update
-
-```text
-proton-low-latency update /path/to/steamapps/common/Proton-CachyOS
-```
-
-To update one component only, use `--dxvk-only` or `--vkd3d-only` before the
-Proton script when launching. Release assets are selected for the host
-architecture and their GitHub-published SHA-256 digest is checked before
-installation. Set `LOW_LATENCY=nightly` in Steam's launch options to use the
-newest upstream prerelease instead of stable.
-
-The nightly channel follows prereleases published on the upstream GitHub
-repositories. It does not download temporary GitHub Actions artifacts, which
-expire and generally require an authenticated API request.
+Nightly prefers the newest matching upstream GitHub Actions package, then a
+published prerelease, then stable. Public Actions downloads use
+[nightly.link](https://nightly.link/) and require no GitHub login. The updater
+checks the artifact ZIP against GitHub's SHA-256 digest before extracting DLLs.

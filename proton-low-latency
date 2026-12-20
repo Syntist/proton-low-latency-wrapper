@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+APP=proton-low-latency
+DXVK_REPO=netborg-afps/dxvk-low-latency
+VKD3D_REPO=netborg-afps/vkd3d-low-latency
+STATE_ROOT=${XDG_CACHE_HOME:-"$HOME/.cache"}/proton-low-latency
+
+usage() {
+  cat <<'EOF'
+Usage:
+  LOW_LATENCY=nightly proton-low-latency [--dxvk-only | --vkd3d-only] [--no-update] <proton-script> <run-args...>
+  proton-low-latency update <proton-dir>
+
+Example (Steam launch options):
+  proton-low-latency %command%
+
+The first argument should be the Proton tool's proton script, followed by its
+normal arguments (usually `run`, then the game executable and arguments).
+EOF
+}
+
+die() { printf '%s: %s\n' "$APP" "$*" >&2; exit 1; }
+log() { printf '%s: %s\n' "$APP" "$*" >&2; }
+
+need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
+
+latest_asset() {
+  local repo=$1 matcher=$2 channel=${3:-stable} json endpoint
+  if [[ $channel == alpha ]]; then
+    endpoint="https://api.github.com/repos/$repo/releases?per_page=100"
+  else
+    endpoint="https://api.github.com/repos/$repo/releases/latest"
+  fi
+  json=$(curl --fail --silent --show-error --location \
+    -H 'Accept: application/vnd.github+json' \
+    "$endpoint") || return
+  jq -er --arg matcher "$matcher" --arg channel "$channel" '
+    (if $channel == "alpha" then first(.[] | select(.draft == false and .prerelease == true) | select(any(.assets[]; (.name | test($matcher))))) else . end)
+    | [.tag_name, (.assets[] | select(.name | test($matcher)) | [.name, .browser_download_url, (.digest // "")])] | @tsv' \
+    <<<"$json" | head -n1
+}
+
+download_release() {
+  local repo=$1 matcher=$2 destination=$3 target=$4 marker=$5 channel=$6 tag name url digest archive actual
+  IFS=$'\t' read -r tag name url digest < <(latest_asset "$repo" "$matcher" "$channel") ||
+    die "no matching release asset for $repo ($matcher)"
+  [[ -n ${url:-} ]] || die "GitHub returned an empty asset URL for $repo"
+  if [[ -n ${digest:-} && -f $marker && -d $target ]] && [[ $(<"$marker") == "$digest" ]]; then
+    printf '%s\tSKIP\t%s\t%s\n' "$tag" "$digest" "$digest" >"$destination"
+    log "$repo is current ($tag); skipping download"
+    return
+  fi
+  archive=$(mktemp "$STATE_ROOT/download.XXXXXX")
+  log "downloading $name"
+  curl --fail --silent --show-error --location --retry 3 "$url" -o "$archive" || {
+    rm -f "$archive"; die "download failed for $name"
+  }
+  if [[ -n ${digest:-} ]]; then
+    actual="sha256:$(sha256sum "$archive" | awk '{print $1}')"
+    [[ $actual == "$digest" ]] || { rm -f "$archive"; die "SHA-256 mismatch for $name"; }
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$tag" "$name" "$archive" "$digest" >"$destination"
+}
+
+install_tree() {
+  local source=$1 target=$2 backup=$3
+  [[ -d $source ]] || die "release archive does not contain expected directory: $source"
+  mkdir -p "$(dirname "$target")"
+  if [[ -e $target ]]; then mv "$target" "$backup"; fi
+  if ! mv "$source" "$target"; then
+    [[ ! -e $backup ]] || mv "$backup" "$target"
+    die "could not install $target"
+  fi
+}
+
+update_proton() {
+  local proton_dir=$1 do_dxvk=${2:-1} do_vkd3d=${3:-1} channel=${4:-stable}
+  [[ -d $proton_dir ]] || die "Proton directory not found: $proton_dir"
+  local arch suffix stage dxvk_tag dxvk_name dxvk_archive dxvk_digest vkd3d_tag vkd3d_name vkd3d_archive vkd3d_digest
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64|amd64) suffix=x86_64 ;;
+    aarch64|arm64) suffix=arm64 ;;
+    *) die "unsupported host architecture: $arch" ;;
+  esac
+  need curl; need jq; need tar; need sha256sum
+  mkdir -p "$STATE_ROOT"
+  stage=$(mktemp -d "$STATE_ROOT/stage.XXXXXX")
+  trap 'rm -rf "${stage:-}"' RETURN
+
+  local libdir="$proton_dir/files/lib/wine"
+  [[ -d $libdir ]] || libdir="$proton_dir/dist"
+  [[ -d $libdir ]] || die "could not find Proton runtime payload under $proton_dir (expected files/lib/wine or dist)"
+  local backup_root="$STATE_ROOT/backups/$(basename "$proton_dir")-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$backup_root"
+  if (( do_dxvk )); then
+    download_release "$DXVK_REPO" '^dxvk-[0-9].*low-latency\.tar\.gz$' "$stage/dxvk.info" "$libdir/dxvk" "$STATE_ROOT/$(basename "$proton_dir").dxvk.sha256" "$channel"
+    IFS=$'\t' read -r dxvk_tag dxvk_name dxvk_archive dxvk_digest <"$stage/dxvk.info"
+    if [[ $dxvk_name != SKIP ]]; then mkdir "$stage/dxvk"; tar -xzf "$dxvk_archive" -C "$stage/dxvk"; fi
+  fi
+  if (( do_vkd3d )); then
+    download_release "$VKD3D_REPO" "^vkd3d-low-latency-.*-${suffix}\.tar\.zst$" "$stage/vkd3d.info" "$libdir/vkd3d-proton" "$STATE_ROOT/$(basename "$proton_dir").vkd3d.sha256" "$channel"
+    IFS=$'\t' read -r vkd3d_tag vkd3d_name vkd3d_archive vkd3d_digest <"$stage/vkd3d.info"
+    if [[ $vkd3d_name != SKIP ]]; then need zstd; mkdir "$stage/vkd3d"; tar --zstd -xf "$vkd3d_archive" -C "$stage/vkd3d"; fi
+  fi
+  if (( do_dxvk )); then
+    if [[ $dxvk_name == SKIP ]]; then log "DXVK is already current; no download needed"; else
+    local dxvk_src
+    dxvk_src=$(find "$stage/dxvk" -maxdepth 2 -type d -name x64 -print -quit)
+    [[ -n $dxvk_src ]] || die 'DXVK archive has no x64 directory'
+    install_tree "$dxvk_src" "$libdir/dxvk" "$backup_root/dxvk"
+    local dxvk32
+    dxvk32=$(find "$stage/dxvk" -maxdepth 2 -type d -name x32 -print -quit || true)
+    if [[ -n $dxvk32 && -d "$libdir/../wine32" ]]; then install_tree "$dxvk32" "$libdir/../wine32/dxvk" "$backup_root/dxvk32"; fi
+    log "installed $dxvk_name into $proton_dir"
+    [[ -z $dxvk_digest ]] || printf '%s' "$dxvk_digest" >"$STATE_ROOT/$(basename "$proton_dir").dxvk.sha256"
+    fi
+  fi
+  if (( do_vkd3d )); then
+    if [[ $vkd3d_name == SKIP ]]; then log "VKD3D is already current; no download needed"; else
+    local vkd3d_src
+    vkd3d_src=$(find "$stage/vkd3d" -maxdepth 3 -type d \( -name x64 -o -name x86_64 \) -print -quit)
+    [[ -n $vkd3d_src ]] || die 'VKD3D archive has no 64-bit payload directory'
+    install_tree "$vkd3d_src" "$libdir/vkd3d-proton" "$backup_root/vkd3d-proton"
+    local vkd3d32
+    vkd3d32=$(find "$stage/vkd3d" -maxdepth 3 -type d \( -name x86 -o -name x32 \) -print -quit || true)
+    if [[ -n $vkd3d32 && -d "$libdir/../wine32" ]]; then install_tree "$vkd3d32" "$libdir/../wine32/vkd3d-proton" "$backup_root/vkd3d-proton32"; fi
+    log "installed $vkd3d_name into $proton_dir"
+    [[ -z $vkd3d_digest ]] || printf '%s' "$vkd3d_digest" >"$STATE_ROOT/$(basename "$proton_dir").vkd3d.sha256"
+    fi
+  fi
+  log "previous payloads, if any, are in $backup_root"
+}
+
+if [[ ${1:-} == -h || ${1:-} == --help || $# -eq 0 ]]; then usage; exit 0; fi
+if [[ ${1:-} == update ]]; then
+  [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+  channel=stable
+  [[ ${LOW_LATENCY:-1} == nightly ]] && channel=alpha
+  update_proton "$2" 1 1 "$channel"
+  exit
+fi
+
+do_dxvk=1; do_vkd3d=1; update=1
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --dxvk-only) do_vkd3d=0 ;;
+    --vkd3d-only) do_dxvk=0 ;;
+    --no-update) update=0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+[[ $# -ge 1 ]] || { usage >&2; exit 2; }
+proton_script=$1; shift
+[[ -x $proton_script ]] || die "Proton script is not executable: $proton_script"
+proton_dir=$(cd -- "$(dirname -- "$proton_script")" && pwd)
+channel=stable
+case ${LOW_LATENCY:-1} in
+  1|true|TRUE|stable|STABLE) ;;
+  nightly|NIGHTLY) channel=alpha ;;
+  0|false|FALSE|off|OFF) do_dxvk=0; do_vkd3d=0 ;;
+  *) die 'LOW_LATENCY must be 1 (stable), nightly (latest prerelease), or 0 (off)' ;;
+esac
+if (( update && (do_dxvk || do_vkd3d) )); then update_proton "$proton_dir" "$do_dxvk" "$do_vkd3d" "$channel"; fi
+if (( do_dxvk )); then export PROTON_DXVK_LOWLATENCY=1; else unset PROTON_DXVK_LOWLATENCY || true; fi
+if (( do_vkd3d )); then export PROTON_VKD3D_LOWLATENCY=1; else unset PROTON_VKD3D_LOWLATENCY || true; fi
+exec "$proton_script" "$@"
